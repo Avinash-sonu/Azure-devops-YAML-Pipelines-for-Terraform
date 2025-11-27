@@ -1,0 +1,79 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  tf_version: '1.8.5'
+  backend_rg: 'rg-tfstate'
+  backend_storage: 'sttfstatexyz'
+  backend_container: 'tfstate'
+  backend_key: 'prod.terraform.tfstate'
+
+  # Service connection to Azure
+  azure_service_connection: 'sc-terraform-spn'
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+- stage: Terraform
+  displayName: Terraform Pipeline
+  jobs:
+  - job: terraform
+    displayName: Terraform Job
+    steps:
+
+    # Install Terraform
+    - task: TerraformInstaller@1
+      displayName: Install Terraform
+      inputs:
+        terraformVersion: $(tf_version)
+
+    # Login to Azure
+    - task: AzureCLI@2
+      displayName: Azure Login
+      inputs:
+        azureSubscription: $(azure_service_connection)
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          echo "Logged in"
+
+    # Terraform Init
+    - script: |
+        terraform init \
+          -backend-config="resource_group_name=$(backend_rg)" \
+          -backend-config="storage_account_name=$(backend_storage)" \
+          -backend-config="container_name=$(backend_container)" \
+          -backend-config="key=$(backend_key)"
+      displayName: Terraform Init
+      workingDirectory: infra
+
+    # Terraform Validate
+    - script: terraform validate
+      displayName: Terraform Validate
+      workingDirectory: infra
+
+    # Terraform Plan
+    - script: terraform plan -out=tfplan
+      displayName: Terraform Plan
+      workingDirectory: infra
+
+    # Publish plan as artifact (for PR workflows)
+    - task: PublishBuildArtifacts@1
+      displayName: Publish Plan Artifact
+      inputs:
+        pathToPublish: infra/tfplan
+        artifactName: tfplan
+
+    # Terraform Apply (only on main)
+    - script: terraform apply -auto-approve tfplan
+      displayName: Terraform Apply
+      condition: eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      workingDirectory: infra
